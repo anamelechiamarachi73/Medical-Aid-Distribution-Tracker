@@ -6,6 +6,12 @@
 (define-constant ERR_ALREADY_EXISTS (err u104))
 (define-constant ERR_INVALID_STATUS (err u105))
 
+(define-constant ERR_ALERT_NOT_FOUND (err u200))
+(define-constant ERR_ALERT_RESOLVED (err u201))
+(define-constant ERR_INVALID_PRIORITY (err u202))
+
+(define-data-var next-alert-id uint u1)
+
 (define-data-var next-donation-id uint u1)
 (define-data-var next-distribution-id uint u1)
 (define-data-var next-item-id uint u1)
@@ -315,5 +321,119 @@
           data)
       data
     )
+  )
+)
+
+
+(define-map emergency-alerts
+  uint
+  {
+    creator: principal,
+    title: (string-ascii 100),
+    description: (string-ascii 300),
+    required-item: (string-ascii 100),
+    required-quantity: uint,
+    priority: (string-ascii 10),
+    location: (string-ascii 100),
+    status: (string-ascii 20),
+    created-at: uint,
+    resolved-at: (optional uint)
+  }
+)
+
+(define-map alert-responses
+  { alert-id: uint, responder: principal }
+  {
+    committed-quantity: uint,
+    response-date: uint,
+    notes: (string-ascii 200)
+  }
+)
+
+(define-read-only (get-emergency-alert (alert-id uint))
+  (map-get? emergency-alerts alert-id)
+)
+
+(define-read-only (get-alert-response (alert-id uint) (responder principal))
+  (map-get? alert-responses { alert-id: alert-id, responder: responder })
+)
+
+(define-read-only (get-total-alerts)
+  (- (var-get next-alert-id) u1)
+)
+
+(define-public (create-emergency-alert
+  (title (string-ascii 100))
+  (description (string-ascii 300))
+  (required-item (string-ascii 100))
+  (required-quantity uint)
+  (priority (string-ascii 10))
+  (location (string-ascii 100))
+)
+  (let
+    (
+      (alert-id (var-get next-alert-id))
+    )
+    (asserts! (or (is-authorized-distributor tx-sender) (is-eq tx-sender CONTRACT_OWNER)) ERR_UNAUTHORIZED)
+    (asserts! (> required-quantity u0) ERR_INVALID_AMOUNT)
+    (asserts! (or (is-eq priority "low") (is-eq priority "medium") (is-eq priority "high") (is-eq priority "critical")) ERR_INVALID_PRIORITY)
+    
+    (map-set emergency-alerts alert-id
+      {
+        creator: tx-sender,
+        title: title,
+        description: description,
+        required-item: required-item,
+        required-quantity: required-quantity,
+        priority: priority,
+        location: location,
+        status: "active",
+        created-at: stacks-block-height,
+        resolved-at: none
+      }
+    )
+    
+    (var-set next-alert-id (+ alert-id u1))
+    (ok alert-id)
+  )
+)
+
+(define-public (respond-to-alert (alert-id uint) (committed-quantity uint) (notes (string-ascii 200)))
+  (let
+    (
+      (alert (unwrap! (map-get? emergency-alerts alert-id) ERR_ALERT_NOT_FOUND))
+    )
+    (asserts! (or (is-authorized-donor tx-sender) (is-authorized-distributor tx-sender) (is-eq tx-sender CONTRACT_OWNER)) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status alert) "active") ERR_ALERT_RESOLVED)
+    (asserts! (> committed-quantity u0) ERR_INVALID_AMOUNT)
+    
+    (map-set alert-responses { alert-id: alert-id, responder: tx-sender }
+      {
+        committed-quantity: committed-quantity,
+        response-date: stacks-block-height,
+        notes: notes
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (resolve-alert (alert-id uint))
+  (let
+    (
+      (alert (unwrap! (map-get? emergency-alerts alert-id) ERR_ALERT_NOT_FOUND))
+    )
+    (asserts! (or (is-eq tx-sender (get creator alert)) (is-eq tx-sender CONTRACT_OWNER)) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status alert) "active") ERR_ALERT_RESOLVED)
+    
+    (map-set emergency-alerts alert-id
+      (merge alert 
+        { 
+          status: "resolved",
+          resolved-at: (some stacks-block-height)
+        }
+      )
+    )
+    (ok true)
   )
 )
