@@ -10,6 +10,12 @@
 (define-constant ERR_ALERT_RESOLVED (err u201))
 (define-constant ERR_INVALID_PRIORITY (err u202))
 
+(define-constant ERR_QC_NOT_FOUND (err u300))
+(define-constant ERR_QC_ALREADY_EXISTS (err u301))
+(define-constant ERR_INVALID_QC_STATUS (err u302))
+
+(define-data-var next-qc-id uint u1)
+
 (define-data-var next-alert-id uint u1)
 
 (define-data-var next-donation-id uint u1)
@@ -433,6 +439,95 @@
           resolved-at: (some stacks-block-height)
         }
       )
+    )
+    (ok true)
+  )
+)
+
+(define-map authorized-qc-controllers principal bool)
+
+(define-map quality-checks
+  uint
+  {
+    item-id: uint,
+    controller: principal,
+    check-type: (string-ascii 50),
+    status: (string-ascii 20),
+    notes: (string-ascii 300),
+    check-date: uint,
+    expiry-verified: bool,
+    batch-number: (string-ascii 50)
+  }
+)
+
+(define-read-only (get-quality-check (qc-id uint))
+  (map-get? quality-checks qc-id)
+)
+
+(define-read-only (is-authorized-qc-controller (controller principal))
+  (default-to false (map-get? authorized-qc-controllers controller))
+)
+
+(define-read-only (get-total-quality-checks)
+  (- (var-get next-qc-id) u1)
+)
+
+(define-public (authorize-qc-controller (controller principal))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (ok (map-set authorized-qc-controllers controller true))
+  )
+)
+
+(define-public (revoke-qc-controller (controller principal))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (ok (map-delete authorized-qc-controllers controller))
+  )
+)
+
+(define-public (record-quality-check
+  (item-id uint)
+  (check-type (string-ascii 50))
+  (notes (string-ascii 300))
+  (expiry-verified bool)
+  (batch-number (string-ascii 50))
+)
+  (let
+    (
+      (qc-id (var-get next-qc-id))
+      (item (unwrap! (map-get? medical-items item-id) ERR_NOT_FOUND))
+    )
+    (asserts! (or (is-authorized-qc-controller tx-sender) (is-eq tx-sender CONTRACT_OWNER)) ERR_UNAUTHORIZED)
+    
+    (map-set quality-checks qc-id
+      {
+        item-id: item-id,
+        controller: tx-sender,
+        check-type: check-type,
+        status: "passed",
+        notes: notes,
+        check-date: stacks-block-height,
+        expiry-verified: expiry-verified,
+        batch-number: batch-number
+      }
+    )
+    
+    (var-set next-qc-id (+ qc-id u1))
+    (ok qc-id)
+  )
+)
+
+(define-public (update-qc-status (qc-id uint) (new-status (string-ascii 20)))
+  (let
+    (
+      (qc-check (unwrap! (map-get? quality-checks qc-id) ERR_QC_NOT_FOUND))
+    )
+    (asserts! (or (is-eq tx-sender (get controller qc-check)) (is-eq tx-sender CONTRACT_OWNER)) ERR_UNAUTHORIZED)
+    (asserts! (or (is-eq new-status "passed") (is-eq new-status "failed") (is-eq new-status "pending")) ERR_INVALID_QC_STATUS)
+    
+    (map-set quality-checks qc-id
+      (merge qc-check { status: new-status })
     )
     (ok true)
   )
