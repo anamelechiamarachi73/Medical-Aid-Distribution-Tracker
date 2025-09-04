@@ -14,6 +14,12 @@
 (define-constant ERR_QC_ALREADY_EXISTS (err u301))
 (define-constant ERR_INVALID_QC_STATUS (err u302))
 
+(define-constant ERR_ITEM_EXPIRED (err u400))
+(define-constant ERR_NOTIFICATION_EXISTS (err u401))
+
+(define-data-var next-expiry-notification-id uint u1)
+
+
 (define-data-var next-qc-id uint u1)
 
 (define-data-var next-alert-id uint u1)
@@ -528,6 +534,124 @@
     
     (map-set quality-checks qc-id
       (merge qc-check { status: new-status })
+    )
+    (ok true)
+  )
+)
+
+(define-map category-buffer-days (string-ascii 50) uint)
+
+(define-map expiry-notifications
+  uint
+  {
+    item-id: uint,
+    notification-type: (string-ascii 20),
+    days-until-expiry: uint,
+    created-at: uint,
+    status: (string-ascii 20)
+  }
+)
+
+(define-map item-expiry-status
+  uint
+  {
+    is-expired: bool,
+    days-remaining: int,
+    last-checked: uint
+  }
+)
+
+(define-read-only (get-expiry-notification (notification-id uint))
+  (map-get? expiry-notifications notification-id)
+)
+
+(define-read-only (get-item-expiry-status (item-id uint))
+  (map-get? item-expiry-status item-id)
+)
+
+(define-read-only (calculate-days-until-expiry (item-id uint))
+  (match (map-get? medical-items item-id)
+    item (ok (- (to-int (get expiry-date item)) (to-int stacks-block-height)))
+    ERR_NOT_FOUND
+  )
+)
+
+(define-read-only (is-item-expired (item-id uint))
+  (let
+    (
+      (days-left (unwrap-panic (calculate-days-until-expiry item-id)))
+    )
+    (ok (<= days-left 0))
+  )
+)
+
+(define-public (set-category-buffer (category (string-ascii 50)) (buffer-days uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (ok (map-set category-buffer-days category buffer-days))
+  )
+)
+
+(define-public (check-item-expiry (item-id uint))
+  (let
+    (
+      (item (unwrap! (map-get? medical-items item-id) ERR_NOT_FOUND))
+      (days-left (unwrap-panic (calculate-days-until-expiry item-id)))
+      (buffer-days (default-to u30 (map-get? category-buffer-days (get category item))))
+    )
+    (map-set item-expiry-status item-id
+      {
+        is-expired: (<= days-left 0),
+        days-remaining: days-left,
+        last-checked: stacks-block-height
+      }
+    )
+    
+    (if (and (> days-left 0) (<= days-left (to-int buffer-days)))
+      (begin
+        (unwrap-panic (create-expiry-notification item-id "warning" (to-uint days-left)))
+        (ok true)
+      )
+      (if (<= days-left 0)
+        (begin
+          (unwrap-panic (create-expiry-notification item-id "expired" u0))
+          (ok true)
+        )
+        (ok true)
+      )
+    )
+  )
+)
+
+(define-private (create-expiry-notification (item-id uint) (notification-type (string-ascii 20)) (days-remaining uint))
+  (let
+    (
+      (notification-id (var-get next-expiry-notification-id))
+    )
+    (map-set expiry-notifications notification-id
+      {
+        item-id: item-id,
+        notification-type: notification-type,
+        days-until-expiry: days-remaining,
+        created-at: stacks-block-height,
+        status: "active"
+      }
+    )
+    
+    (var-set next-expiry-notification-id (+ notification-id u1))
+    (ok notification-id)
+  )
+)
+
+(define-public (mark-expired-unavailable (item-id uint))
+  (let
+    (
+      (item (unwrap! (map-get? medical-items item-id) ERR_NOT_FOUND))
+    )
+    (asserts! (unwrap-panic (is-item-expired item-id)) ERR_INVALID_STATUS)
+    
+    (map-set medical-items item-id
+      (merge item { available-stock: u0 })
     )
     (ok true)
   )
