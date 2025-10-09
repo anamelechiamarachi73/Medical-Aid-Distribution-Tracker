@@ -656,3 +656,97 @@
     (ok true)
   )
 )
+
+
+(define-constant ERR_TRANSFER_NOT_FOUND (err u500))
+(define-constant ERR_INVALID_TRANSFER (err u501))
+
+(define-data-var next-transfer-id uint u1)
+
+(define-map facility-transfers
+  uint
+  {
+    from-distributor: principal,
+    to-distributor: principal,
+    item-id: uint,
+    quantity: uint,
+    from-location: (string-ascii 100),
+    to-location: (string-ascii 100),
+    transfer-date: uint,
+    status: (string-ascii 20),
+    reason: (string-ascii 200),
+    completed-at: (optional uint)
+  }
+)
+
+(define-map item-transfer-history
+  { item-id: uint, transfer-id: uint }
+  bool
+)
+
+(define-read-only (get-facility-transfer (transfer-id uint))
+  (map-get? facility-transfers transfer-id)
+)
+
+(define-read-only (get-total-transfers)
+  (- (var-get next-transfer-id) u1)
+)
+
+(define-public (execute-facility-transfer
+  (to-distributor principal)
+  (item-id uint)
+  (quantity uint)
+  (from-location (string-ascii 100))
+  (to-location (string-ascii 100))
+  (reason (string-ascii 200))
+)
+  (let
+    (
+      (transfer-id (var-get next-transfer-id))
+      (item (unwrap! (map-get? medical-items item-id) ERR_NOT_FOUND))
+    )
+    (asserts! (is-authorized-distributor tx-sender) ERR_UNAUTHORIZED)
+    (asserts! (is-authorized-distributor to-distributor) ERR_INVALID_TRANSFER)
+    (asserts! (> quantity u0) ERR_INVALID_AMOUNT)
+    (asserts! (>= (get available-stock item) quantity) ERR_INSUFFICIENT_STOCK)
+    
+    (map-set facility-transfers transfer-id
+      {
+        from-distributor: tx-sender,
+        to-distributor: to-distributor,
+        item-id: item-id,
+        quantity: quantity,
+        from-location: from-location,
+        to-location: to-location,
+        transfer-date: stacks-block-height,
+        status: "in-transit",
+        reason: reason,
+        completed-at: none
+      }
+    )
+    
+    (map-set item-transfer-history { item-id: item-id, transfer-id: transfer-id } true)
+    (var-set next-transfer-id (+ transfer-id u1))
+    (ok transfer-id)
+  )
+)
+
+(define-public (complete-transfer (transfer-id uint))
+  (let
+    (
+      (transfer (unwrap! (map-get? facility-transfers transfer-id) ERR_TRANSFER_NOT_FOUND))
+    )
+    (asserts! (is-eq tx-sender (get to-distributor transfer)) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status transfer) "in-transit") ERR_INVALID_STATUS)
+    
+    (map-set facility-transfers transfer-id
+      (merge transfer
+        {
+          status: "completed",
+          completed-at: (some stacks-block-height)
+        }
+      )
+    )
+    (ok true)
+  )
+)
