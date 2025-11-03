@@ -17,6 +17,10 @@
 (define-constant ERR_ITEM_EXPIRED (err u400))
 (define-constant ERR_NOTIFICATION_EXISTS (err u401))
 
+(define-constant ERR_DONOR_NOT_FOUND (err u600))
+(define-constant POINTS_PER_DONATION  u10)
+(define-constant POINTS_PER_QUANTITY  u1)
+
 (define-data-var next-expiry-notification-id uint u1)
 
 
@@ -748,5 +752,92 @@
       )
     )
     (ok true)
+  )
+)
+
+
+(define-map donor-stats
+  principal
+  {
+    total-donations: uint,
+    total-quantity-donated: uint,
+    reputation-score: uint,
+    first-donation-date: uint,
+    last-donation-date: uint,
+    tier: (string-ascii 20)
+  }
+)
+
+(define-map reputation-tier-thresholds (string-ascii 20) uint)
+
+(define-read-only (get-donor-stats (donor principal))
+  (map-get? donor-stats donor)
+)
+
+(define-read-only (calculate-reputation-points (donation-count uint) (total-quantity uint))
+  (+ (* donation-count POINTS_PER_DONATION) (* total-quantity POINTS_PER_QUANTITY))
+)
+
+(define-read-only (get-donor-tier (reputation-score uint))
+  (if (>= reputation-score u1000)
+    "platinum"
+    (if (>= reputation-score u500)
+      "gold"
+      (if (>= reputation-score u200)
+        "silver"
+        "bronze"
+      )
+    )
+  )
+)
+
+(define-public (initialize-reputation-tiers)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (map-set reputation-tier-thresholds "bronze" u0)
+    (map-set reputation-tier-thresholds "silver" u200)
+    (map-set reputation-tier-thresholds "gold" u500)
+    (map-set reputation-tier-thresholds "platinum" u1000)
+    (ok true)
+  )
+)
+
+(define-public (update-donor-reputation (donor principal) (quantity uint))
+  (let
+    (
+      (existing-stats (map-get? donor-stats donor))
+      (current-block stacks-block-height)
+    )
+    (match existing-stats
+      stats
+        (let
+          (
+            (new-donation-count (+ (get total-donations stats) u1))
+            (new-total-quantity (+ (get total-quantity-donated stats) quantity))
+            (new-reputation (calculate-reputation-points new-donation-count new-total-quantity))
+            (new-tier (get-donor-tier new-reputation))
+          )
+          (ok (map-set donor-stats donor
+            {
+              total-donations: new-donation-count,
+              total-quantity-donated: new-total-quantity,
+              reputation-score: new-reputation,
+              first-donation-date: (get first-donation-date stats),
+              last-donation-date: current-block,
+              tier: new-tier
+            }
+          ))
+        )
+      (ok (map-set donor-stats donor
+        {
+          total-donations: u1,
+          total-quantity-donated: quantity,
+          reputation-score: (calculate-reputation-points u1 quantity),
+          first-donation-date: current-block,
+          last-donation-date: current-block,
+          tier: "bronze"
+        }
+      ))
+    )
   )
 )
